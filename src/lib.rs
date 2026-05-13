@@ -1,25 +1,30 @@
 #![cfg_attr(not(test), no_std)]
 
-trait Flash {
+const SECTOR_SIZE: usize = 0x1000; // 4KB, fixed for all W25Q chips
+const PAGE_SIZE: usize = 256; // fixed for all W25Q chips
+
+pub trait Flash {
     fn read(&self, addr: u32, buf: &mut [u8]);
     fn write(&mut self, addr: u32, data: &[u8]);
     fn erase_sector(&mut self, addr: u32);
 }
 
-struct MockFlash {
-    mem: [u8; 4096 * 16], // 16 sectors, 65,536 pages of 256 bytes
+// CAPACITY = SECTOR_SIZE * N_SECTORS. Rust stable doesn't support const generic arithmetic
+// in array sizes, so total capacity is passed directly. e.g. MockFlash<{ SECTOR_SIZE * 16 }>
+pub struct MockFlash<const CAPACITY: usize> {
+    mem: [u8; SECTOR_SIZE * 16],
 }
 
-impl Flash for MockFlash {
+impl<const CAPACITY: usize> Flash for MockFlash<CAPACITY> {
     // No limits on read. It can read beyond sector boundaries
     fn read(&self, addr: u32, buf: &mut [u8]) {
         buf.copy_from_slice(&self.mem[addr as usize..(addr as usize + buf.len())])
     }
 
-    // on flash, we can only go from a 1 -> 0. You can't write a 0 -> 1, which is why erasing is necessary
+    // on flash, we can only go from a 1 -> 0. You can't write a 0 -> 1, which is why erasing first is necessary
     fn write(&mut self, addr: u32, data: &[u8]) {
         assert!(
-            addr % 256 + (data.len() as u32) < 256,
+            addr % PAGE_SIZE as u32 + (data.len() as u32) < PAGE_SIZE as u32,
             "data exceeded page size"
         );
         for (i, byte) in data.iter().enumerate() {
@@ -27,26 +32,28 @@ impl Flash for MockFlash {
         }
     }
 
-    // fills the entire sector (4,096 bytes) to be 0xFF
+    // fills the entire sector to 0xFF
     fn erase_sector(&mut self, addr: u32) {
-        let sector_start: usize = (addr as usize / 0x1000) * 0x1000; // get sector (division truncates) then get sector address
-        self.mem[sector_start..sector_start + 0x1000].fill(0xFF);
+        let sector_start: usize = (addr as usize / SECTOR_SIZE) * SECTOR_SIZE; // get sector (division truncates) then get sector address
+        self.mem[sector_start..sector_start + SECTOR_SIZE].fill(0xFF);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{Flash, MockFlash};
+    use crate::{Flash, MockFlash, SECTOR_SIZE};
 
-    const SECTOR_SIZE: usize = 0x1000;
+    const N_SECTORS: usize = 16;
+    type TestFlash = MockFlash<{ SECTOR_SIZE * N_SECTORS }>;
+
     const SECTOR_0: usize = 0x00_0000;
-    const SECTOR_1: usize = 0x00_1000;
-    const SECTOR_2: usize = 0x00_2000;
+    const SECTOR_1: usize = SECTOR_SIZE;
+    const SECTOR_2: usize = SECTOR_SIZE * 2;
 
     #[test]
     fn erase_sector_0_works() {
-        let mut mf = MockFlash {
-            mem: [0x42; SECTOR_SIZE * 16], // set to arbitrary bytes. Normally would be 0xFF
+        let mut mf = TestFlash {
+            mem: [0x42; SECTOR_SIZE * N_SECTORS], // set to arbitrary bytes. Normally would be 0xFF
         };
 
         mf.erase_sector(SECTOR_0 as u32);
@@ -57,10 +64,11 @@ mod tests {
             [0x42; SECTOR_SIZE * 15]
         );
     }
+
     #[test]
     fn erase_sector_1_works() {
-        let mut mf = MockFlash {
-            mem: [0x42; 4_096 * 16], // set to arbitrary bytes. Normally would be 0xFF
+        let mut mf = TestFlash {
+            mem: [0x42; SECTOR_SIZE * N_SECTORS], // set to arbitrary bytes. Normally would be 0xFF
         };
 
         mf.erase_sector(SECTOR_1 as u32);
@@ -78,8 +86,8 @@ mod tests {
 
     #[test]
     fn write_sector_0_works() {
-        let mut mf = MockFlash {
-            mem: [0xFF; SECTOR_SIZE * 16],
+        let mut mf = TestFlash {
+            mem: [0xFF; SECTOR_SIZE * N_SECTORS],
         };
 
         const D_LEN: usize = 4;
@@ -94,8 +102,8 @@ mod tests {
 
     #[test]
     fn write_sector_1_works() {
-        let mut mf = MockFlash {
-            mem: [0xFF; SECTOR_SIZE * 16],
+        let mut mf = TestFlash {
+            mem: [0xFF; SECTOR_SIZE * N_SECTORS],
         };
 
         const D_LEN: usize = 4;
@@ -112,8 +120,8 @@ mod tests {
 
     #[test]
     fn write_non_zero_start_works() {
-        let mut mf = MockFlash {
-            mem: [0xFF; SECTOR_SIZE * 16],
+        let mut mf = TestFlash {
+            mem: [0xFF; SECTOR_SIZE * N_SECTORS],
         };
 
         const OFFSET: usize = SECTOR_SIZE / 2; // 0x800
@@ -132,8 +140,8 @@ mod tests {
     #[test]
     #[should_panic]
     fn write_exceeds_page_panics() {
-        let mut mf = MockFlash {
-            mem: [0xFF; SECTOR_SIZE * 16],
+        let mut mf = TestFlash {
+            mem: [0xFF; SECTOR_SIZE * N_SECTORS],
         };
         let data = [0xAA; 257];
         mf.write(SECTOR_0 as u32, &data);
@@ -141,8 +149,8 @@ mod tests {
 
     #[test]
     fn read_works() {
-        let mut mf = MockFlash {
-            mem: [0xFF; SECTOR_SIZE * 16],
+        let mut mf = TestFlash {
+            mem: [0xFF; SECTOR_SIZE * N_SECTORS],
         };
 
         let data = [0xDE, 0xAD, 0xBE, 0xEF];
