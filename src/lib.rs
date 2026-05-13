@@ -18,11 +18,17 @@ pub struct MockFlash<const CAPACITY: usize> {
 impl<const CAPACITY: usize> Flash for MockFlash<CAPACITY> {
     // No limits on read. It can read beyond sector boundaries
     fn read(&self, addr: u32, buf: &mut [u8]) {
+        // on W25QXX this would silently wrap back to the starting address
+        assert!(
+            addr as usize + buf.len() <= CAPACITY,
+            "read exceeds capacity"
+        );
         buf.copy_from_slice(&self.mem[addr as usize..(addr as usize + buf.len())])
     }
 
     // on flash, we can only go from a 1 -> 0. You can't write a 0 -> 1, which is why erasing first is necessary
     fn write(&mut self, addr: u32, data: &[u8]) {
+        // on W25QXX this would silently wrap back to the start of the page
         assert!(
             addr % PAGE_SIZE as u32 + (data.len() as u32) < PAGE_SIZE as u32,
             "data exceeded page size"
